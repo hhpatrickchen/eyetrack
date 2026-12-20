@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="眼球追蹤">
+<meta name="theme-color" content="#0e1013">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="manifest.json">
+<title>眼球追蹤</title>
+<style>
+:root{--bg:#0e1013;--card:#181b20;--line:#2a2e35;--ink:#f2f3f5;--mut:#9aa1ab;--acc:#5b8cff;--hot:#ff6b4a;--ok:#3ccf8e;--warn:#ffc24b}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC",sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none}
+button{font:inherit;font-weight:600;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px;min-height:44px;cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button:disabled{opacity:.4}
+h2{font-size:22px;margin:0 0 6px;line-height:1.2}
+p{margin:0 0 10px;color:var(--mut)}
+.hide{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#app{position:fixed;inset:0;display:grid;grid-template-rows:auto 1fr auto;padding:env(safe-area-inset-top) 0 0}
+#top{display:flex;align-items:center;gap:10px;padding:10px 14px}
+#top h1{font-size:18px;margin:0;flex:1}
+#cam{width:64px;height:48px;border-radius:10px;background:#000;border:1px solid var(--line)}
+#stat{font-size:12px;color:var(--mut);text-align:right;line-height:1.3}
+#stat b{color:var(--ink);font-weight:600}
+main{overflow:auto;padding:4px 14px 18px;-webkit-overflow-scrolling:touch}
+nav{display:grid;grid-template-columns:repeat(5,1fr);border-top:1px solid var(--line);background:#121418;padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
+nav button{background:none;border:0;border-radius:10px;padding:8px 2px;font-size:13px;color:var(--mut);min-height:48px}
+nav button.on{color:var(--ink);background:var(--card)}
+.view{display:none}.view.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>button{flex:1}
+.chip{display:inline-block;font-size:13px;padding:3px 10px;border-radius:99px;background:#232730;color:var(--mut)}
+label.sw{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+label.sw:first-child{border-top:0}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
+input[type=range]{width:140px;accent-color:var(--acc)}
+#gaze{position:fixed;left:0;top:0;width:26px;height:26px;margin:-13px 0 0 -13px;border-radius:50%;border:3px solid var(--hot);background:rgba(255,107,74,.18);pointer-events:none;z-index:50;transition:opacity .2s}
+#toast{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 64px);transform:translateX(-50%);background:var(--warn);color:#1a1300;font-weight:700;padding:12px 18px;border-radius:14px;z-index:60;max-width:90vw;text-align:center}
+</style>
+<div id="app">
+  <header id="top">
+    <h1>眼球追蹤</h1>
+    <div id="stat"><b id="statMain">相機未開啟</b><br><span id="statSub">—</span></div>
+    <canvas id="cam" width="160" height="120"></canvas>
+  </header>
+
+  <main>
+    <!-- 校正 -->
+    <section class="view on" id="v-cal">
+      <div class="card">
+        <h2>先做校正</h2>
+        <p>螢幕會依序出現 9 個點，眼睛看著點、頭盡量不要動，大約 15 秒。手機放在離臉 30～40 公分、跟眼睛差不多高的位置，光線充足的效果最好。</p>
+        <div class="row"><button class="pri" id="btnCal">開始校正</button></div>
+        <p id="calInfo" style="margin:12px 0 0">還沒有校正</p>
+      </div>
+      <div class="card">
+        <label class="sw">顯示視線紅點<input type="checkbox" id="optDot" checked></label>
+        <label class="sw">平滑程度<input type="range" id="optSmooth" min="0.3" max="3" step="0.1" value="1.2"></label>
+      </div>
+      <div class="card">
+        <p style="margin:0">換姿勢、換位置或戴上眼鏡後，準確度會下降，重新校正一次就好。校正結果只存在這支手機的瀏覽器裡，影像不會上傳到任何地方。</p>
+      </div>
+    </section>
+
+    <!-- 眼控 -->
+    <style>
+    #board{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .tile{position:relative;aspect-ratio:1.15;border-radius:20px;background:var(--card);border:1px solid var(--line);display:grid;place-items:center;font-size:24px;font-weight:700;overflow:hidden}
+    .tile::before{content:"";position:absolute;inset:0;background:conic-gradient(var(--acc) calc(var(--p,0)*1turn),transparent 0);opacity:.35}
+    .tile span{position:relative}
+    .tile.hit{background:var(--acc);border-color:var(--acc)}
+    #read{height:52vh;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;font-size:18px;line-height:1.8;color:var(--ink)}
+    #read p{color:var(--ink);margin:0 0 14px}
+    .zone{position:fixed;left:0;right:0;height:14vh;pointer-events:none;z-index:5;transition:background .2s}
+    </style>
+    <section class="view" id="v-ctl">
+      <div class="row" style="margin-bottom:10px"><button id="subBoard" class="pri">按鈕板</button><button id="subRead">閱讀捲動</button></div>
+      <div id="paneBoard">
+        <div id="board"></div>
+        <p id="said" style="margin:12px 0 6px;font-size:18px;color:var(--ink)">盯著一個按鈕不動就會選取</p>
+        <div class="card">
+          <label class="sw">停留時間 <span id="dwellV">1.0 秒</span><input type="range" id="optDwell" min="0.5" max="2.5" step="0.1" value="1"></label>
+          <label class="sw">長眨眼（約 0.5 秒）也能選取<input type="checkbox" id="optBlink"></label>
+          <label class="sw">選取時唸出來<input type="checkbox" id="optSpeak" checked></label>
+        </div>
+      </div>
+      <div id="paneRead" class="hide">
+        <p>看螢幕下方會往下捲，看上方會往上捲。</p>
+        <div id="read"></div>
+      </div>
+    </section>
+
+    <!-- 熱點圖 -->
+    <style>
+    #stage{position:relative;border-radius:16px;overflow:hidden;background:#fff;border:1px solid var(--line)}
+    #stage img,#stage svg{display:block;width:100%;height:auto}
+    #heat{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+    #count{position:absolute;inset:0;display:grid;place-items:center;font-size:64px;font-weight:800;color:#fff;background:rgba(0,0,0,.35);pointer-events:none}
+    .bars{margin-top:10px}
+    .bar{display:grid;grid-template-columns:4.5em 1fr 3em;gap:8px;align-items:center;font-size:14px;margin:6px 0}
+    .bar i{display:block;height:10px;border-radius:5px;background:var(--hot)}
+    </style>
+    <section class="view" id="v-heat">
+      <p>記錄你看這張圖時，視線停在哪裡。</p>
+      <div id="stage"><div id="stageImg"></div><canvas id="heat"></canvas><div id="count" class="hide"></div></div>
+      <div class="row" style="margin-top:10px">
+        <button class="pri" id="btnRec">記錄 10 秒</button>
+        <button id="btnPick">換一張照片</button>
+        <input type="file" id="file" accept="image/*" class="hide">
+      </div>
+      <div class="card" style="margin-top:12px"><h2 style="font-size:16px">看最久的區域</h2><div class="bars" id="bars"><p>還沒有記錄</p></div></div>
+    </section>
+
+    <!-- 專注 -->
+    <style>
+    #state{font-size:28px;font-weight:800;margin:4px 0 2px}
+    #score{font-size:64px;font-weight:800;line-height:1}
+    .grid4{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .m{background:#13161a;border-radius:14px;padding:12px}
+    .m b{display:block;font-size:24px}
+    .m span{font-size:13px;color:var(--mut)}
+    </style>
+    <section class="view" id="v-focus">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;align-items:flex-end">
+          <div><span class="chip">目前狀態</span><div id="state">尚未開始</div></div>
+          <div style="text-align:right"><div id="score">—</div><span class="chip">專注分數</span></div>
+        </div>
+      </div>
+      <div class="grid4">
+        <div class="m"><b id="mTime">0:00</b><span>時間</span></div>
+        <div class="m"><b id="mBlink">—</b><span>眨眼次數／分鐘（正常約 15）</span></div>
+        <div class="m"><b id="mClosed">—</b><span>閉眼比例（近 1 分鐘）</span></div>
+        <div class="m"><b id="mAway">0</b><span>分心次數（視線離開超過 1.5 秒）</span></div>
+      </div>
+      <div class="row" style="margin:12px 0"><button class="pri" id="btnFocus">開始</button></div>
+      <div class="card">
+        <label class="sw">閉眼超過 1.5 秒時響警報<input type="checkbox" id="optAlarm" checked></label>
+        <label class="sw">很久沒眨眼時提醒<input type="checkbox" id="optDry" checked></label>
+        <label class="sw">每 20 分鐘提醒看遠方 20 秒<input type="checkbox" id="opt2020" checked></label>
+      </div>
+      <p>沒有校正也能用。有校正的話，視線離開螢幕也會算成分心。</p>
+    </section>
+
+    <!-- 遊戲 -->
+    <style>
+    #game{position:relative;height:62vh;border-radius:18px;overflow:hidden;background:linear-gradient(#1b2a4a,#2c4f7c);border:1px solid var(--line)}
+    #gc{width:100%;height:100%;display:block}
+    #gHud{position:absolute;left:12px;right:12px;top:10px;display:flex;justify-content:space-between;font-weight:700;font-size:18px}
+    #gMsg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:20px}
+    </style>
+    <section class="view" id="v-game">
+      <div id="game"><canvas id="gc"></canvas>
+        <div id="gHud"><span id="gScore">0 分</span><span id="gTime">30</span></div>
+        <div id="gMsg"><div><h2>用眼睛戳氣球</h2><p style="color:#dfe6f3">盯著氣球不放就會戳破，30 秒內能戳幾個？</p><button class="pri" id="btnGame">開始遊戲</button><p id="gBest" style="margin-top:10px;color:#dfe6f3"></p></div></div>
+      </div>
+    </section>
+  </main>
+
+  <nav id="tabs">
+    <button data-v="cal" class="on">校正</button>
+    <button data-v="ctl">眼控</button>
+    <button data-v="heat">熱點圖</button>
+    <button data-v="focus">專注</button>
+    <button data-v="game">遊戲</button>
+  </nav>
+</div>
+
+<!-- 開始畫面 -->
+<style>
+#start{position:fixed;inset:0;z-index:80;background:var(--bg);display:grid;place-items:center;padding:24px}
+#start .in{max-width:420px;text-align:center}
+#start svg{width:180px;height:auto;margin-bottom:10px}
+#start h2{font-size:30px}
+#start .row{flex-direction:column;align-items:stretch;margin-top:18px}
+#loadMsg{min-height:24px;margin-top:12px}
+</style>
+<div id="start">
+  <div class="in">
+    <svg viewBox="0 0 200 120" aria-hidden="true"><path d="M10 60 Q100 -8 190 60 Q100 128 10 60Z" fill="#181b20" stroke="#5b8cff" stroke-width="5"/><circle id="logoIris" cx="100" cy="60" r="30" fill="#5b8cff"/><circle cx="100" cy="60" r="13" fill="#0e1013"/><circle cx="110" cy="50" r="5" fill="#fff"/></svg>
+    <h2>眼球追蹤</h2>
+    <p>用 iPhone 前鏡頭追蹤你的視線：用眼睛操控、畫出熱點圖、偵測專注與疲勞，還有小遊戲。影像只在手機上處理，不會上傳。</p>
+    <div class="row">
+      <button class="pri" id="btnStart">開啟相機</button>
+      <button id="btnDemo">沒有相機？用手指模擬視線</button>
+    </div>
+    <p id="loadMsg"></p>
+  </div>
+</div>
+
+<!-- 校正畫面 -->
+<style>
+#calib{position:fixed;inset:0;z-index:90;background:#000;touch-action:none}
+#calib .dot{position:absolute;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:var(--hot);transition:transform .7s ease,left .45s ease,top .45s ease}
+#calib .dot::after{content:"";position:absolute;inset:17px;border-radius:50%;background:#fff}
+#calib .dot.rec{transform:scale(.45)}
+#calib .msg{position:absolute;left:0;right:0;top:44%;text-align:center;color:#cfd4dc;font-size:17px;pointer-events:none;padding:0 24px}
+#calib .bar{position:absolute;left:24px;right:24px;bottom:calc(24px + env(safe-area-inset-bottom));height:6px;border-radius:3px;background:#222}
+#calib .bar i{display:block;height:100%;width:0;border-radius:3px;background:var(--acc)}
+</style>
+<div id="calib" class="hide"><div class="dot" id="cDot"></div><div class="msg" id="cMsg"></div><div class="bar"><i id="cBar"></i></div></div>
+
+<div id="gaze" class="hide"></div>
+<div id="toast" class="hide"></div>
+<div class="zone" id="zoneTop" style="top:0"></div>
+<div class="zone" id="zoneBot" style="bottom:0"></div>
+<video id="video" playsinline muted autoplay style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
