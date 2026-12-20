@@ -31,6 +31,11 @@ p{margin:0 0 10px;color:var(--mut)}
 #app{position:fixed;inset:0;display:grid;grid-template-rows:auto 1fr auto;padding:env(safe-area-inset-top) 0 0}
 #top{display:flex;align-items:center;gap:10px;padding:10px 14px}
 #top h1{font-size:18px;margin:0;flex:1}
+.fix{padding:6px 10px;min-height:40px;font-size:14px;border-radius:12px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.seg button{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:2px}
+.seg button small{font-weight:400;font-size:12px;color:var(--mut)}
+.seg button.on{border-color:var(--acc);background:#1d2742}
 #cam{width:64px;height:48px;border-radius:10px;background:#000;border:1px solid var(--line)}
 #stat{font-size:12px;color:var(--mut);text-align:right;line-height:1.3}
 #stat b{color:var(--ink);font-weight:600}
@@ -54,6 +59,7 @@ input[type=range]{width:140px;accent-color:var(--acc)}
   <header id="top">
     <h1>眼球追蹤</h1>
     <div id="stat"><b id="statMain">相機未開啟</b><br><span id="statSub">—</span></div>
+    <button id="btnFix" class="fix">🎯 修正</button>
     <canvas id="cam" width="160" height="120"></canvas>
   </header>
 
@@ -61,17 +67,27 @@ input[type=range]{width:140px;accent-color:var(--acc)}
     <!-- 校正 -->
     <section class="view on" id="v-cal">
       <div class="card">
-        <h2>先做校正</h2>
-        <p>螢幕會依序出現 9 個點，眼睛看著點、頭盡量不要動，大約 15 秒。手機放在離臉 30～40 公分、跟眼睛差不多高的位置，光線充足的效果最好。</p>
-        <div class="row"><button class="pri" id="btnCal">開始校正</button></div>
-        <p id="calInfo" style="margin:12px 0 0">還沒有校正</p>
+        <h2>控制方式</h2>
+        <div class="seg" id="ctrlSeg">
+          <button data-c="head">頭控<small>轉頭移動，穩定、免校正</small></button>
+          <button data-c="eye">眼控<small>只動眼睛，要先校正</small></button>
+        </div>
+        <div id="headBox">
+          <p style="margin-top:12px">臉對著螢幕中央，按「🎯 修正」把游標放回中間。之後輕輕轉頭、點頭，游標就會跟著動。</p>
+          <label class="sw">靈敏度<input type="range" id="optSens" min="0.5" max="2.5" step="0.1" value="1"></label>
+        </div>
+        <div id="eyeBox">
+          <p style="margin-top:12px">螢幕會依序出現 9 個點，接著有 4 個檢查點，大約 25 秒。眼睛看著點、頭盡量不要動。手機放在支架上，離臉 30～40 公分，光線充足的效果最好。</p>
+          <div class="row"><button class="pri" id="btnCal">開始校正</button></div>
+          <p id="calInfo" style="margin:12px 0 0">還沒有校正</p>
+        </div>
       </div>
       <div class="card">
-        <label class="sw">顯示視線紅點<input type="checkbox" id="optDot" checked></label>
-        <label class="sw">平滑程度<input type="range" id="optSmooth" min="0.3" max="3" step="0.1" value="1.2"></label>
+        <label class="sw">穩定度（越高越不抖，但反應較慢）<input type="range" id="optSmooth" min="1" max="10" step="1" value="6"></label>
+        <label class="sw">顯示游標紅點<input type="checkbox" id="optDot" checked></label>
       </div>
       <div class="card">
-        <p style="margin:0">換姿勢、換位置或戴上眼鏡後，準確度會下降，重新校正一次就好。校正結果只存在這支手機的瀏覽器裡，影像不會上傳到任何地方。</p>
+        <p style="margin:0">游標偏掉的話，按右上角「🎯 修正」，看著中間的點 1 秒就會自動校準。換姿勢或換位置後也可以按一次。影像只在手機上處理，設定只存在這支手機的瀏覽器裡。</p>
       </div>
     </section>
 
@@ -81,6 +97,7 @@ input[type=range]{width:140px;accent-color:var(--acc)}
     .tile{position:relative;aspect-ratio:1.15;border-radius:20px;background:var(--card);border:1px solid var(--line);display:grid;place-items:center;font-size:24px;font-weight:700;overflow:hidden}
     .tile::before{content:"";position:absolute;inset:0;background:conic-gradient(var(--acc) calc(var(--p,0)*1turn),transparent 0);opacity:.35}
     .tile span{position:relative}
+    .tile.aim{border:3px solid var(--hot)}
     .tile.hit{background:var(--acc);border-color:var(--acc)}
     #read{height:52vh;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;font-size:18px;line-height:1.8;color:var(--ink)}
     #read p{color:var(--ink);margin:0 0 14px}
@@ -90,7 +107,7 @@ input[type=range]{width:140px;accent-color:var(--acc)}
       <div class="row" style="margin-bottom:10px"><button id="subBoard" class="pri">按鈕板</button><button id="subRead">閱讀捲動</button></div>
       <div id="paneBoard">
         <div id="board"></div>
-        <p id="said" style="margin:12px 0 6px;font-size:18px;color:var(--ink)">盯著一個按鈕不動就會選取</p>
+        <p id="said" style="margin:12px 0 6px;font-size:18px;color:var(--ink)">游標停在按鈕上（橘色框）不動就會選取</p>
         <div class="card">
           <label class="sw">停留時間 <span id="dwellV">1.0 秒</span><input type="range" id="optDwell" min="0.5" max="2.5" step="0.1" value="1"></label>
           <label class="sw">長眨眼（約 0.5 秒）也能選取<input type="checkbox" id="optBlink"></label>
@@ -171,7 +188,7 @@ input[type=range]{width:140px;accent-color:var(--acc)}
   </main>
 
   <nav id="tabs">
-    <button data-v="cal" class="on">校正</button>
+    <button data-v="cal" class="on">設定</button>
     <button data-v="ctl">眼控</button>
     <button data-v="heat">熱點圖</button>
     <button data-v="focus">專注</button>

@@ -276,3 +276,46 @@ export function calibrationTargets(w, h, margin = 0.12) {
   for (const y of ys) for (const x of xs) pts.push({ x: x * w, y: y * h });
   return order.map(i => pts[i]);
 }
+
+// ---------- 頭控：用鼻子相對於臉的位置（轉頭／點頭）----------
+// 轉頭時鼻尖在臉上的左右位置會改變，抬頭低頭時鼻尖到兩眼的距離會改變。
+// 用相對位置而不是角度，正負方向一定對，也不受手機遠近影響。
+export function headFeatures(lm, w, h) {
+  const P = i => px(lm, i, w, h);
+  const L = P(LM.faceL), R = P(LM.faceR), nose = P(LM.nose);
+  const eyeMid = [(P(LM.rOuter)[0] + P(LM.lOuter)[0]) / 2, (P(LM.rOuter)[1] + P(LM.lOuter)[1]) / 2];
+  const top = P(LM.forehead), chin = P(LM.chin);
+  const fw = len(sub(R, L)) || 1, fh = len(sub(chin, top)) || 1;
+  return { hx: (nose[0] - (L[0] + R[0]) / 2) / fw, hy: (nose[1] - eyeMid[1]) / fh };
+}
+
+// 頭控游標：neutral 是看著螢幕中央時的頭部位置，sens 越大越靈敏
+export function headPointer(hf, neutral, W, H, sens = 1) {
+  const gx = (W / 2) / (0.075 / sens), gy = (H / 2) / (0.06 / sens);
+  return { x: W / 2 - (hf.hx - neutral.hx) * gx, y: H / 2 + (hf.hy - neutral.hy) * gy };
+}
+
+// ---------- 中位數濾波：先去掉突然跳動的雜點，再交給 One Euro ----------
+export class Median {
+  constructor(n = 5) { this.n = n; this.a = []; }
+  filter(v) {
+    this.a.push(v);
+    if (this.a.length > this.n) this.a.shift();
+    const s = [...this.a].sort((x, y) => x - y);
+    return s[Math.floor(s.length / 2)];
+  }
+  reset() { this.a = []; }
+}
+
+// 從一群候選目標裡挑最近的，加上「黏性」：要明顯更靠近另一個才換，避免在兩個按鈕間跳來跳去
+export function stickyNearest(p, centers, current, maxDist = Infinity, stick = 0.75) {
+  if (!p) return -1;
+  let best = -1, bd = Infinity;
+  centers.forEach((c, i) => { const d = Math.hypot(p.x - c.x, p.y - c.y); if (d < bd) { bd = d; best = i; } });
+  if (bd > maxDist) return -1;
+  if (current >= 0 && current !== best && centers[current]) {
+    const dc = Math.hypot(p.x - centers[current].x, p.y - centers[current].y);
+    if (bd > dc * stick && dc <= maxDist) return current;
+  }
+  return best;
+}

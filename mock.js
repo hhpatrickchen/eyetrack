@@ -15,7 +15,12 @@ export async function createMock(S) {
       set(LMI.rOuter, 0.38, 0.45); set(LMI.rInner, 0.46, 0.45); set(LMI.rUp, 0.42, 0.435); set(LMI.rLow, 0.42, 0.465);
       set(LMI.lInner, 0.54, 0.45); set(LMI.lOuter, 0.62, 0.45); set(LMI.lUp, 0.58, 0.435); set(LMI.lLow, 0.58, 0.465);
       set(LMI.rIris, 0.42 + ex + r(), 0.45 + ey + r()); set(LMI.lIris, 0.58 + ex + r(), 0.45 + ey + r());
-      set(LMI.nose, 0.5, 0.55); set(LMI.faceL, 0.3, 0.5); set(LMI.faceR, 0.7, 0.5);
+      // 頭控：依目標位置移動鼻尖（反推 headPointer 的公式）
+      const head = S.ctrl === 'head' && !S.calib && !S.fix ? tgt : { x: W / 2, y: H / 2 };
+      const nx = 0.5 - 0.4 * (head.x / W * 2 - 1) * 0.075 / (S.mockSens || 1);
+      const ny = 0.55 + 0.55 * (head.y / H * 2 - 1) * 0.06 / (S.mockSens || 1);
+      set(LMI.nose, nx, ny); set(LMI.faceL, 0.3, 0.5); set(LMI.faceR, 0.7, 0.5);
+      set(10, 0.5, 0.25); set(152, 0.5, 0.8);
       const b = S.mockClosed ? 0.95 : 0.05;
       return {
         faceLandmarks: [lm],

@@ -2,6 +2,7 @@
 import {
   eyeFeatures, headPose, blendMap, trainGaze, predictGaze, OneEuro, BlinkDetector,
   blinkScore, FocusTracker, heatGrid, regionShares, calibrationTargets,
+  headFeatures, headPointer, Median, stickyNearest,
 } from './core.js';
 
 const $ = id => document.getElementById(id);
@@ -23,15 +24,34 @@ const S = {
   face: false, gaze: null, rawGaze: null, blinkScore: 0, yaw: 0, pitch: 0,
   baselineOpen: 0, fps: 0, view: 'cal',
   calib: null,               // 校正進行中的狀態
+  fix: null,                 // 「🎯 修正」進行中的狀態
+  ctrl: store.get('ctrl', 'head'),   // 'head' 頭控 / 'eye' 眼控
+  head0: store.get('head0', null),   // 頭控：看著螢幕中央時的頭部位置
+  headF: null, rawEye: null,
   listeners: new Set(),      // 每一幀會呼叫的函式
 };
 const fx = new OneEuro(), fy = new OneEuro();
+const mx = new Median(5), my = new Median(5);
 const blink = new BlinkDetector();
+const ready = () => S.demo || (S.ctrl === 'head' ? !!S.head0 : !!S.model);
+const setupMsg = () => S.ctrl === 'head' ? '先臉對著螢幕中央，按右上角「🎯 修正」' : '眼控要先到「設定」做一次校正';
+function resetFilters() { fx.reset(); fy.reset(); mx.reset(); my.reset(); S.gaze = null; }
 
-function setSmooth(v) { fx.minCutoff = fy.minCutoff = 3.3 - v; }
-setSmooth(+$('optSmooth').value);
-$('optSmooth').oninput = e => { setSmooth(+e.target.value); store.set('smooth', +e.target.value); };
-$('optSmooth').value = store.get('smooth', 1.2); setSmooth(+$('optSmooth').value);
+function setSmooth(v) { fx.minCutoff = fy.minCutoff = 2.4 / v; fx.beta = fy.beta = 0.004; }
+$('optSmooth').value = store.get('stab', 6); setSmooth(+$('optSmooth').value);
+$('optSmooth').oninput = e => { setSmooth(+e.target.value); store.set('stab', +e.target.value); };
+$('optSens').value = store.get('sens', 1);
+$('optSens').oninput = e => store.set('sens', +e.target.value);
+
+function setCtrl(c) {
+  S.ctrl = c; store.set('ctrl', c);
+  document.querySelectorAll('#ctrlSeg button').forEach(b => b.classList.toggle('on', b.dataset.c === c));
+  $('headBox').classList.toggle('hide', c !== 'head');
+  $('eyeBox').classList.toggle('hide', c !== 'eye');
+  resetFilters();
+  updateStatus();
+}
+document.querySelectorAll('#ctrlSeg button').forEach(b => b.onclick = () => setCtrl(b.dataset.c));
 $('optDot').checked = store.get('dot', true);
 $('optDot').onchange = e => store.set('dot', e.target.checked);
 
@@ -71,7 +91,7 @@ function showView(v) {
   document.querySelectorAll('.view').forEach(s => s.classList.toggle('on', s.id === 'v-' + v));
   if (v === 'heat') sizeHeat();
   if (v === 'game') sizeGame();
-  if ((v === 'ctl' || v === 'heat' || v === 'game') && !S.model && !S.demo) toast('先到「校正」做一次校正，視線才會準');
+  if ((v === 'ctl' || v === 'heat' || v === 'game') && S.running && !ready()) toast(setupMsg());
 }
 
 // ---------- 啟動：相機 + MediaPipe ----------
@@ -170,10 +190,24 @@ function process(res, t, vw, vh) {
     S.blinkScore = bs;
     events = blink.update(bs, t);
     if (S.calib) collectCalib(f.vec, t, bs);
-    if (S.model && bs < 0.45) {
-      const p = predictGaze(S.model, f.vec, innerWidth, innerHeight);
+    S.headF = headFeatures(lm, vw, vh);
+    S.rawEye = S.model && bs < 0.45 ? predictGaze(S.model, f.vec, innerWidth, innerHeight) : null;
+    if (S.fix) collectFix(t);
+    let p = null;
+    if (S.ctrl === 'head') {
+      if (!S.head0) autoCenter();
+      if (S.head0) p = headPointer(S.headF, S.head0, innerWidth, innerHeight, +$('optSens').value);
+    } else if (S.rawEye) {
+      const b = S.model.bias || { x: 0, y: 0 };
+      p = { x: S.rawEye.x + b.x, y: S.rawEye.y + b.y };
+    }
+    if (p) {
       S.rawGaze = p;
-      S.gaze = { x: fx.filter(p.x, t), y: fy.filter(p.y, t) };
+      const W = innerWidth, H = innerHeight;
+      let g = { x: fx.filter(mx.filter(p.x), t), y: fy.filter(my.filter(p.y), t) };
+      if (S.ctrl === 'head') g = { x: Math.max(0, Math.min(W, g.x)), y: Math.max(0, Math.min(H, g.y)) };
+      if (S.gaze && Math.hypot(g.x - S.gaze.x, g.y - S.gaze.y) < 5) g = S.gaze;   // 小晃動不動，游標停得住
+      S.gaze = g;
     }
   }
   dispatch(t, events);
@@ -191,16 +225,16 @@ function processDemo(t) {
 
 function dispatch(t, events) {
   const g = $('gaze');
-  const showDot = $('optDot').checked && S.gaze && !S.calib && S.face && (S.model || S.demo);
+  const showDot = $('optDot').checked && S.gaze && !S.calib && !S.fix && S.face && ready();
   g.classList.toggle('hide', !showDot);
   if (showDot) g.style.transform = `translate(${S.gaze.x}px,${S.gaze.y}px)`;
   for (const fn of S.listeners) fn(t, events);
 }
 
 function updateStatus() {
-  if (S.demo) return;
+  if (S.demo || !S.running) return;
   $('statMain').textContent = S.face ? (S.blinkScore > 0.5 ? '閉眼' : '追蹤中') : '找不到臉';
-  $('statSub').textContent = `${Math.round(S.fps)} fps · ${S.model ? '已校正' : '未校正'}`;
+  $('statSub').textContent = `${Math.round(S.fps)} fps · ${S.ctrl === 'head' ? '頭控' : '眼控'}${ready() ? '' : '（未設定）'}`;
 }
 
 // 右上角小預覽：鏡像畫面 + 眼睛位置
@@ -221,16 +255,17 @@ $('btnCal').onclick = startCalib;
 function calibInfo() {
   const m = S.model;
   if (!m) { $('calInfo').textContent = '還沒有校正'; return; }
-  const q = m.cvError < 60 ? '很好' : m.cvError < 100 ? '普通' : '偏差較大，建議重新校正';
+  const err = m.valError || m.cvError;
+  const q = err < 60 ? '很好' : err < 100 ? '普通' : '偏差較大，建議重新校正，或改用頭控';
   const min = Math.round((Date.now() - m.created) / 60000);
-  $('calInfo').textContent = `已校正（${min < 1 ? '剛剛' : min + ' 分鐘前'}），預估誤差約 ${Math.round(m.cvError)} 像素：${q}`;
+  $('calInfo').textContent = `已校正（${min < 1 ? '剛剛' : min + ' 分鐘前'}），實測誤差約 ${Math.round(err)} 像素：${q}`;
 }
 calibInfo();
 
 function startCalib() {
   if (!S.running) return;
   const pts = calibrationTargets(innerWidth, innerHeight);
-  S.calib = { pts, i: 0, phase: 'move', t0: now(), samples: [], got: 0 };
+  S.calib = { pts, i: 0, phase: 'move', t0: now(), samples: [], got: 0, per: 30 };
   $('calib').classList.remove('hide');
   $('cMsg').textContent = '看著紅點，頭不要動';
   placeDot();
@@ -241,7 +276,7 @@ function placeDot() {
   d.style.left = p.x + 'px'; d.style.top = p.y + 'px';
   $('cBar').style.width = (c.i / c.pts.length * 100) + '%';
 }
-const SETTLE = 800, PER_POINT = 22;
+const SETTLE = 800;
 function collectCalib(vec, t, bs) {
   const c = S.calib, p = c.pts[c.i];
   if (c.phase === 'move') {
@@ -249,8 +284,14 @@ function collectCalib(vec, t, bs) {
     return;
   }
   if (S.demo) { c.got++; }
-  else if (vec && bs < 0.4) { c.samples.push({ vec, x: p.x, y: p.y, point: c.i }); c.got++; }
-  if (c.got >= PER_POINT) {
+  else if (vec && bs < 0.4) {
+    if (c.val) {
+      const q = predictGaze(S.model, vec, innerWidth, innerHeight);
+      c.offs.push({ dx: p.x - q.x, dy: p.y - q.y });
+    } else c.samples.push({ vec, x: p.x, y: p.y, point: c.i });
+    c.got++;
+  }
+  if (c.got >= c.per) {
     c.i++;
     if (c.i >= c.pts.length) return finishCalib();
     c.phase = 'move'; c.t0 = t; placeDot();
@@ -258,23 +299,89 @@ function collectCalib(vec, t, bs) {
 }
 function finishCalib() {
   const c = S.calib;
+  if (S.demo) { S.calib = null; $('calib').classList.add('hide'); toast('模擬模式不需要校正'); return; }
+  if (!c.val) {
+    try {
+      S.model = trainGaze(c.samples, innerWidth, innerHeight);
+    } catch (e) {
+      S.calib = null; $('calib').classList.add('hide');
+      toast('校正失敗：' + e.message);
+      return;
+    }
+    // 接著看 4 個檢查點，量出整體偏移並修正
+    const W = innerWidth, H = innerHeight;
+    S.calib = { val: true, pts: [{ x: W * .28, y: H * .3 }, { x: W * .72, y: H * .3 }, { x: W * .72, y: H * .72 }, { x: W * .28, y: H * .72 }],
+                i: 0, phase: 'move', t0: now(), offs: [], got: 0, per: 20 };
+    $('cMsg').textContent = '再看 4 個檢查點';
+    placeDot();
+    return;
+  }
   S.calib = null;
   $('calib').classList.add('hide');
-  if (S.demo) { toast('模擬模式不需要校正'); return; }
-  try {
-    S.model = trainGaze(c.samples, innerWidth, innerHeight);
-    store.set('model', S.model);
-    fx.reset(); fy.reset();
-    calibInfo();
-    beep(1200, 120, 2);
-    toast(S.model.cvError < 100 ? '校正完成！' : '校正完成，但偏差較大，可以再做一次', 3000);
-  } catch (e) {
-    toast('校正失敗：' + e.message);
-  }
+  const n = c.offs.length || 1;
+  const bias = { x: c.offs.reduce((a, o) => a + o.dx, 0) / n, y: c.offs.reduce((a, o) => a + o.dy, 0) / n };
+  S.model.bias = bias;
+  S.model.valError = c.offs.reduce((a, o) => a + Math.hypot(o.dx - bias.x, o.dy - bias.y), 0) / n;
+  store.set('model', S.model);
+  resetFilters();
+  calibInfo();
+  setCtrl('eye');
+  beep(1200, 120, 2);
+  toast(S.model.valError < 100 ? '校正完成！' : '校正完成，但偏差較大，可以再做一次或改用頭控', 3500);
 }
 $('calib').addEventListener('click', () => {
+  if (S.fix) { S.fix = null; $('calib').classList.add('hide'); return; }
   if (S.calib && confirm('要取消校正嗎？')) { S.calib = null; $('calib').classList.add('hide'); }
 });
+
+// ---------- 🎯 修正：看著中間的點 1 秒，自動置中／消除偏移 ----------
+$('btnFix').onclick = startFix;
+function startFix() {
+  if (!S.running) { toast('先開啟相機'); return; }
+  if (S.demo) { toast('模擬模式不需要修正'); return; }
+  if (S.ctrl === 'eye' && !S.model) { toast('眼控要先到「設定」做一次校正'); return; }
+  S.fix = { t0: now(), buf: [] };
+  $('calib').classList.remove('hide');
+  $('cBar').style.width = '0';
+  $('cMsg').textContent = '看著紅點，保持 1 秒';
+  const d = $('cDot');
+  d.classList.remove('rec');
+  d.style.left = innerWidth / 2 + 'px'; d.style.top = innerHeight / 2 + 'px';
+}
+function collectFix(t) {
+  const f = S.fix;
+  if (t - f.t0 < 700) return;
+  $('cDot').classList.add('rec');
+  if (S.ctrl === 'head') f.buf.push(S.headF);
+  else if (S.rawEye) f.buf.push(S.rawEye);
+  $('cBar').style.width = Math.min(100, f.buf.length / 20 * 100) + '%';
+  if (f.buf.length < 20) return;
+  const n = f.buf.length;
+  if (S.ctrl === 'head') {
+    S.head0 = { hx: f.buf.reduce((a, v) => a + v.hx, 0) / n, hy: f.buf.reduce((a, v) => a + v.hy, 0) / n };
+    store.set('head0', S.head0);
+  } else {
+    const ax = f.buf.reduce((a, v) => a + v.x, 0) / n, ay = f.buf.reduce((a, v) => a + v.y, 0) / n;
+    S.model.bias = { x: innerWidth / 2 - ax, y: innerHeight / 2 - ay };
+    store.set('model', S.model);
+  }
+  S.fix = null;
+  $('calib').classList.add('hide');
+  resetFilters();
+  beep(1200, 100);
+  toast('已校準 ✓', 1500);
+}
+// 頭控第一次使用：臉穩定出現在鏡頭前 1 秒後，自動把當下位置當成中央
+let centerBuf = [];
+function autoCenter() {
+  centerBuf.push(S.headF);
+  if (centerBuf.length < 30) return;
+  const n = centerBuf.length;
+  S.head0 = { hx: centerBuf.reduce((a, v) => a + v.hx, 0) / n, hy: centerBuf.reduce((a, v) => a + v.hy, 0) / n };
+  store.set('head0', S.head0);
+  centerBuf = [];
+  toast('游標已置中，偏掉時按「🎯 修正」', 2500);
+}
 
 // ---------- 眼控：按鈕板 ----------
 const WORDS = ['好', '不要', '喝水', '吃東西', '上廁所', '請幫我'];
@@ -307,7 +414,9 @@ S.listeners.add((t, ev) => {
   const blinking = S.face && S.blinkScore >= 0.5;
   if (blinking) { dwell.t0 += t - (dwell.lastT || t); }        // 眨眼時暫停計時
   dwell.lastT = t;
-  const i = blinking ? dwell.i : S.face ? tileAt(S.gaze) : -1;
+  const centers = tiles.map(el => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  const i = blinking ? dwell.i : S.face && ready() ? stickyNearest(S.gaze, centers, dwell.i, Math.max(160, innerWidth * 0.42)) : -1;
+  tiles.forEach((el, k) => el.classList.toggle('aim', k === i));
   if (i !== dwell.i) {
     if (dwell.i >= 0) tiles[dwell.i].style.setProperty('--p', 0);
     dwell = { i, t0: t, done: false, lastT: t };
@@ -385,7 +494,7 @@ addEventListener('resize', () => { if (S.view === 'heat') sizeHeat(); if (S.view
 function clearHeat() { heatPts = []; drawHeat(); $('bars').innerHTML = '<p>還沒有記錄</p>'; }
 $('btnRec').onclick = () => {
   if (!S.running) return;
-  if (!S.model && !S.demo) { toast('先做校正再記錄'); return; }
+  if (!ready()) { toast(setupMsg()); return; }
   $('stage').scrollIntoView({ block: 'start', behavior: 'smooth' });
   heatPts = []; drawHeat();
   rec = { t0: now() + 3000, end: now() + 13000 };
@@ -453,7 +562,7 @@ const fmt = ms => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60
 S.listeners.add((t, ev) => {
   if (!focusOn) return;
   const closed = S.face && S.blinkScore > 0.5;
-  const offScreen = S.model && S.gaze && (S.gaze.x < -innerWidth * 0.15 || S.gaze.x > innerWidth * 1.15 || S.gaze.y < -innerHeight * 0.15 || S.gaze.y > innerHeight * 1.15);
+  const offScreen = S.ctrl === 'eye' && S.model && S.gaze && (S.gaze.x < -innerWidth * 0.15 || S.gaze.x > innerWidth * 1.15 || S.gaze.y < -innerHeight * 0.15 || S.gaze.y > innerHeight * 1.15);
   const away = !S.face || Math.abs(S.yaw) > 28 || Math.abs(S.pitch) > 28 || !!offScreen;
   focus.update(t, { closed, away });
   if (ev.includes('blink') || ev.includes('longBlink')) focus.addBlink(t);
@@ -483,7 +592,7 @@ function sizeGame() {
 }
 $('btnGame').onclick = () => {
   if (!S.running) return;
-  if (!S.model && !S.demo) { toast('先做校正才能玩'); return; }
+  if (!ready()) { toast(setupMsg()); return; }
   sizeGame();
   Object.assign(G, { on: true, balloons: [], score: 0, end: now() + 30000, last: now(), pops: [] });
   $('gMsg').classList.add('hide');
@@ -496,13 +605,15 @@ S.listeners.add((t) => {
   x.clearRect(0, 0, c.width, c.height);
   if (!G.on) return;
   if (G.balloons.length < 4 && Math.random() < dt / 700) {
-    const rad = (28 + Math.random() * 14) * k;
-    G.balloons.push({ x: rad + Math.random() * (c.width - 2 * rad), y: c.height + rad, r: rad, v: (40 + Math.random() * 40) * k, c: COLORS[Math.floor(Math.random() * 5)], hold: 0 });
+    const rad = (36 + Math.random() * 14) * k;
+    G.balloons.push({ x: rad + Math.random() * (c.width - 2 * rad), y: c.height + rad, r: rad, v: (30 + Math.random() * 30) * k, c: COLORS[Math.floor(Math.random() * 5)], hold: 0 });
   }
   const g = S.gaze && S.face && S.blinkScore < 0.5 ? { x: (S.gaze.x - r.left) * k, y: (S.gaze.y - r.top) * k } : null;
+  let target = null, td = Infinity;
+  if (g) for (const b of G.balloons) { const d = Math.hypot(g.x - b.x, g.y - b.y) - b.r; if (d < 60 * k && d < td) { td = d; target = b; } }
   for (const b of G.balloons) {
     b.y -= b.v * dt / 1000;
-    const near = g && Math.hypot(g.x - b.x, g.y - b.y) < b.r + 26 * k;
+    const near = b === target;
     b.hold = near ? b.hold + dt : Math.max(0, b.hold - dt * 2);
     if (b.hold > 350) { b.dead = true; G.score++; G.pops.push({ x: b.x, y: b.y, t, c: b.c }); beep(700 + Math.random() * 500, 80); }
     if (b.y < -b.r * 2) b.dead = true;
@@ -537,6 +648,8 @@ S.listeners.add((t) => {
     beep(nb ? 1320 : 880, 150, nb ? 3 : 1);
   }
 });
+
+setCtrl(S.ctrl);
 
 // 測試用
 window.__eyetrack = { S, G, focus, store };
